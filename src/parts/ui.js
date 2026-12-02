@@ -1620,19 +1620,24 @@ if ((window.py2dmol_staticData && window.py2dmol_staticData[viewerId]) && (windo
             // after it rather than instead of it because the automatic pass is
             // skipped for an object that carries its own rotation, and a
             // caller who said orient() means it either way.
-            if (config.orient) applyOrientRequest(config.orient);
-            // ...AND THE SLAB, AFTER THE ORIENTATION. The depth is measured
-            // along the view, so fitting it before the camera has been turned
-            // measures it down the wrong axis. It rides in the config because
-            // it is the viewer's rather than any object's - see viewer.py's
-            // _display_viewer.
-            if (config.clip) applyClipSelector(config.clip);
-            // ...AND THE SIDE CHAINS BEFORE THE FOCUS, because focus takes a
-            // snapshot of what is out and puts it back on the way home.
-            if (config.sidechains) applySidechainRequests(config.sidechains);
-            // ...AND THE FOCUS LAST, because it moves the camera and cuts its
-            // own slab: anything after it would be undoing it.
-            if (config.focus) applyFocus(config.focus);
+            renderer._suppressViewChange = true;
+            try {
+                if (config.orient) applyOrientRequest(config.orient);
+                // ...AND THE SLAB, AFTER THE ORIENTATION. The depth is measured
+                // along the view, so fitting it before the camera has been turned
+                // measures it down the wrong axis. It rides in the config because
+                // it is the viewer's rather than any object's - see viewer.py's
+                // _display_viewer.
+                if (config.clip) applyClipSelector(config.clip);
+                // ...AND THE SIDE CHAINS BEFORE THE FOCUS, because focus takes a
+                // snapshot of what is out and puts it back on the way home.
+                if (config.sidechains) applySidechainRequests(config.sidechains);
+                // ...AND THE FOCUS LAST, because it moves the camera and cuts its
+                // own slab: anything after it would be undoing it.
+                if (config.focus) applyFocus(config.focus);
+            } finally {
+                renderer._suppressViewChange = false;
+            }
             // Update PAE container visibility after initial load
             // Use requestAnimationFrame to ensure PAE renderer is initialized
             requestAnimationFrame(() => {

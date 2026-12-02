@@ -1896,7 +1896,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
             if (has('zoom')) {
                 if (!isFiniteNum(view.zoom) || view.zoom <= 0) return false;
-                patch.zoom = view.zoom;
+                patch.zoom = Math.max(0.1, Math.min(5, view.zoom));
                 hasAny = true;
             }
 
@@ -2110,10 +2110,30 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             }
             const vsCfg = (this.config && this.config.viewSync && typeof this.config.viewSync === 'object')
                 ? this.config.viewSync : null;
-            if (vsCfg && vsCfg.requireParent === true) {
+            const requireParent = !(vsCfg && vsCfg.requireParent === false);
+            let parentWin = null;
+            let inIframe = false;
+            try {
+                parentWin = window.parent;
+                inIframe = !!(parentWin && parentWin !== window);
+            } catch (_) {
+                return;
+            }
+            if (inIframe) {
+                if (requireParent && event.source !== parentWin) {
+                    return;
+                }
+            } else if (!allowed) {
+                let selfOrigin = null;
                 try {
-                    if (!window.parent || event.source !== window.parent) return;
+                    selfOrigin = window.location && window.location.origin;
                 } catch (_) {
+                    selfOrigin = null;
+                }
+                const sameOrigin = typeof selfOrigin === 'string' && selfOrigin
+                    && selfOrigin !== 'null' && event.origin === selfOrigin;
+                const isSelfSource = event.source === window;
+                if (!sameOrigin && !isSelfSource) {
                     return;
                 }
             }

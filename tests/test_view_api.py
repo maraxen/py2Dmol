@@ -542,9 +542,10 @@ function makeEnv(options = {}) {
     // Incoming postMessage py2dmol:setView applies silently and rejects malformed payloads
     const countBeforeMsg = events.length;
     const postsBeforeMsg = parentPosts.length;
+    // Opaque "null" sandboxed iframe origin from legitimate window.parent works
     windowObj.dispatchEvent({
         type: 'message',
-        origin: 'https://host.example',
+        origin: 'null',
         source: parentWin,
         data: { type: 'py2dmol:setView', viewerId: 'v_src', view: { zoom: 3.1, ortho: 0.7 } },
     });
@@ -552,6 +553,24 @@ function makeEnv(options = {}) {
     assert.strictEqual(r.getView().ortho, 0.7);
     assert.strictEqual(events.length, countBeforeMsg, 'incoming setView must not re-emit onViewChange');
     assert.strictEqual(parentPosts.length, postsBeforeMsg, 'incoming setView must not echo postMessage');
+
+    // Default iframe mode rejects third-party sources (event.source !== window.parent)
+    for (const badSource of [null, undefined, { thirdParty: true }, windowObj]) {
+        windowObj.dispatchEvent({
+            type: 'message',
+            origin: 'https://host.example',
+            source: badSource,
+            data: { type: 'py2dmol:setView', viewerId: 'v_src', view: { zoom: 4.5 } },
+        });
+    }
+    assert.strictEqual(r.getView().zoom, 3.1, 'third-party event.source !== window.parent must be rejected');
+
+    // Extreme zoom values clamp safely to viewer bounds [0.1, 5]
+    assert.strictEqual(r.setView({ zoom: 100 }, { silent: true }), true);
+    assert.strictEqual(r.getView().zoom, 5);
+    assert.strictEqual(r.setView({ zoom: 0.001 }, { silent: true }), true);
+    assert.strictEqual(r.getView().zoom, 0.1);
+    assert.strictEqual(r.setView({ zoom: 3.1 }, { silent: true }), true);
 
     // Malformed / wrong-viewerId postMessages are ignored safely
     for (const msg of [
@@ -562,7 +581,7 @@ function makeEnv(options = {}) {
         { type: 'py2dmol:setView', view: { zoom: -1 } },
         { type: 'py2dmol:setView', viewerId: 'wrong_id', view: { zoom: 1.1 } },
     ]) {
-        windowObj.dispatchEvent({ type: 'message', data: msg });
+        windowObj.dispatchEvent({ type: 'message', source: parentWin, data: msg });
     }
     assert.strictEqual(r.getView().zoom, 3.1);
 
@@ -649,6 +668,65 @@ function makeEnv(options = {}) {
     });
     assert.deepStrictEqual(norm(rB.getView()), norm(rA.getView()));
     assert.strictEqual(postsB.length, 0, 'synced viewer B must never echo back to parent');
+}
+
+// 2b. Top-level (window.parent === window) fails closed against cross-origin popups/frames
+{
+    const envTop = makeEnv({ selfParent: true });
+    envTop.windowObj.location = { origin: 'https://app.example' };
+    for (const rel of [
+        'src/core/objstate.js',
+        'src/parts/shadow.js',
+        'src/parts/clip.js',
+        'src/parts/multi.js',
+        'src/core/mol.js',
+    ]) {
+        vm.runInContext(fs.readFileSync(rel, 'utf8'), envTop.sb, { filename: rel });
+    }
+    envTop.windowObj.py2dmol_configs['top'] = { viewer_id: 'top', display: { size: [200, 200] } };
+    envTop.sb.wireViewerUI = (el, vid, Cls) => {
+        const r = new Cls(envTop.canvas, envTop.windowObj.py2dmol_configs[vid]);
+        r.viewerId = vid;
+        envTop.windowObj.py2dmol_viewers[vid] = { renderer: r };
+    };
+    envTop.sb.initializePy2DmolViewer({ id: 'top', querySelector: () => envTop.canvas, querySelectorAll: () => [] }, 'top');
+    const rTop = envTop.windowObj.py2dmol_viewers['top'].renderer;
+
+    // Cross-origin popup / foreign source rejected
+    envTop.windowObj.dispatchEvent({
+        type: 'message',
+        origin: 'https://evil.example',
+        source: { popup: true },
+        data: { type: 'py2dmol:setView', view: { zoom: 4.2 } },
+    });
+    assert.strictEqual(rTop.getView().zoom, 1.0);
+
+    // Opaque null origin from foreign source rejected
+    envTop.windowObj.dispatchEvent({
+        type: 'message',
+        origin: 'null',
+        source: { sandbox: true },
+        data: { type: 'py2dmol:setView', view: { zoom: 4.2 } },
+    });
+    assert.strictEqual(rTop.getView().zoom, 1.0);
+
+    // Same-origin accepted
+    envTop.windowObj.dispatchEvent({
+        type: 'message',
+        origin: 'https://app.example',
+        source: { sameOriginFrame: true },
+        data: { type: 'py2dmol:setView', view: { zoom: 2.2 } },
+    });
+    assert.strictEqual(rTop.getView().zoom, 2.2);
+
+    // Self-source accepted
+    envTop.windowObj.dispatchEvent({
+        type: 'message',
+        origin: 'null',
+        source: envTop.windowObj,
+        data: { type: 'py2dmol:setView', view: { zoom: 2.7 } },
+    });
+    assert.strictEqual(rTop.getView().zoom, 2.7);
 }
 
 // 3. Built embed bundle smoke check for getView/setView/onViewChange
