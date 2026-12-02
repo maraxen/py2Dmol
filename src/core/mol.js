@@ -1831,23 +1831,27 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          */
         getView() {
             const vs = this.viewerState || {};
-            const rot = Array.isArray(vs.rotation) && vs.rotation.length === 3
+            const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v);
+            const hasFiniteRotation = Array.isArray(vs.rotation) && vs.rotation.length === 3
+                && vs.rotation.every((row) => Array.isArray(row) && row.length === 3
+                    && isFiniteNum(row[0]) && isFiniteNum(row[1]) && isFiniteNum(row[2]));
+            const rot = hasFiniteRotation
                 ? this._deepCopyMatrix(vs.rotation)
                 : [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-            const zoom = (typeof vs.zoom === 'number' && Number.isFinite(vs.zoom)) ? vs.zoom : 1.0;
-            const ortho = (typeof vs.ortho === 'number' && Number.isFinite(vs.ortho))
+            const zoom = (isFiniteNum(vs.zoom) && vs.zoom > 0) ? vs.zoom : 1.0;
+            const ortho = isFiniteNum(vs.ortho)
                 ? vs.ortho : this._orthoSetting();
-            const focalLength = (typeof vs.focalLength === 'number' && Number.isFinite(vs.focalLength))
+            const focalLength = isFiniteNum(vs.focalLength)
                 ? vs.focalLength : 200.0;
-            const center = (vs.center && typeof vs.center.x === 'number'
-                && typeof vs.center.y === 'number' && typeof vs.center.z === 'number')
+            const center = (vs.center && isFiniteNum(vs.center.x)
+                && isFiniteNum(vs.center.y) && isFiniteNum(vs.center.z))
                 ? { x: vs.center.x, y: vs.center.y, z: vs.center.z }
                 : null;
-            const extent = (typeof vs.extent === 'number' && Number.isFinite(vs.extent) && vs.extent > 0)
+            const extent = (isFiniteNum(vs.extent) && vs.extent > 0)
                 ? vs.extent : null;
             const extentAspect = (vs.extentAspect
-                && typeof vs.extentAspect.x === 'number' && Number.isFinite(vs.extentAspect.x) && vs.extentAspect.x > 0
-                && typeof vs.extentAspect.y === 'number' && Number.isFinite(vs.extentAspect.y) && vs.extentAspect.y > 0)
+                && isFiniteNum(vs.extentAspect.x) && vs.extentAspect.x > 0
+                && isFiniteNum(vs.extentAspect.y) && vs.extentAspect.y > 0)
                 ? { x: vs.extentAspect.x, y: vs.extentAspect.y }
                 : null;
             return {
@@ -1885,7 +1889,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     if (!Array.isArray(row) || row.length !== 3) return false;
                     const rCopy = [];
                     for (let j = 0; j < 3; j++) {
-                        if (!isFiniteNum(row[j])) return false;
+                        if (!isFiniteNum(row[j]) || Math.abs(row[j]) > 1e6) return false;
                         rCopy.push(row[j]);
                     }
                     copy.push(rCopy);
@@ -2005,7 +2009,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             }
             if ('extent' in patch) {
                 this.viewerState.extent = patch.extent;
-                if (patch.extent === null && !('extentAspect' in patch)) {
+                if (!('extentAspect' in patch)) {
                     this.viewerState.extentAspect = null;
                 }
             }
@@ -2053,6 +2057,17 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 }
             }
             this._postViewChangeToParent(snapshot);
+        }
+
+        _dispatchSilentOrthoInput() {
+            if (!this.orthoSlider) return;
+            const prev = this._suppressViewChange;
+            this._suppressViewChange = true;
+            try {
+                this.orthoSlider.dispatchEvent(new Event('input'));
+            } finally {
+                this._suppressViewChange = prev;
+            }
         }
 
         _viewSyncTargetOrigin() {
@@ -4410,9 +4425,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // viewer state - a saved 200 belongs to whatever object saved it.
             // Re-run the control, which is the one thing that knows how to turn
             // an ortho value into a focal length for the object now in view.
-            if (this.orthoSlider) {
-                this.orthoSlider.dispatchEvent(new Event('input'));
-            }
+            this._dispatchSilentOrthoInput();
 
             // ...AND THE CAPTURE PANEL, if it is open. A different object has a
             // different answer to "is there a trajectory to record": switching
@@ -4749,8 +4762,8 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // 1.0 never reached the renderer for the first object loaded: the
             // slider showed perspective while the view stayed flat.
             // Skip during batch loading to avoid unnecessary renders.
-            if (object.frames.length === 1 && this.orthoSlider && !this._batchLoading) {
-                this.orthoSlider.dispatchEvent(new Event('input'));
+            if (object.frames.length === 1 && !this._batchLoading) {
+                this._dispatchSilentOrthoInput();
             }
 
             // If in overlay mode, re-merge to include the new frame

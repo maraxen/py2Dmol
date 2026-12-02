@@ -608,7 +608,7 @@ function orientToBestView(renderer, options) {
     // Set up animation
     // ...the stepper runs on its own rAF and needs the renderer back
     rotationAnimation.api = { renderer };
-    rotationAnimation.silent = !!opts.silent;
+    rotationAnimation.silent = !!(opts.silent || renderer._suppressViewChange);
     rotationAnimation.startMatrix = Rcur.map(row => [...row]);
     rotationAnimation.targetMatrix = Rtarget.map(row => [...row]);
     rotationAnimation.duration = duration;

@@ -12,6 +12,8 @@ import base64
 import json
 import copy
 import math
+import numbers
+import operator
 import numpy as np
 import re
 from typing import Optional, Dict, Any
@@ -3638,12 +3640,57 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             self._send_incremental_update()
 
     @staticmethod
-    def _is_finite_number(value):
-        return (
-            isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
-        )
+    def _coerce_finite_float(value):
+        if hasattr(value, "tolist") and callable(value.tolist) and getattr(value, "ndim", None) == 0:
+            value = value.tolist()
+        if isinstance(value, bool) or not isinstance(value, numbers.Real):
+            return None
+        try:
+            num = float(operator.index(value)) if isinstance(value, numbers.Integral) else float(value)
+        except (OverflowError, TypeError, ValueError):
+            return None
+        return num if math.isfinite(num) else None
+
+    @classmethod
+    def _is_finite_number(cls, value):
+        return cls._coerce_finite_float(value) is not None
+
+    @staticmethod
+    def _coerce_sequence(value):
+        if hasattr(value, "tolist") and callable(value.tolist):
+            value = value.tolist()
+        return value if isinstance(value, (list, tuple)) else None
+
+    @classmethod
+    def _validate_vector_field(cls, value, keys, field_name, positive_only=False):
+        if value is None:
+            return None
+        suffix = " > 0" if positive_only else ""
+        seq = cls._coerce_sequence(value)
+        if seq is not None:
+            if len(seq) != len(keys):
+                raise ValueError(
+                    f"set_view: {field_name} sequence must contain {len(keys)} finite numbers{suffix}"
+                )
+            nums = [cls._coerce_finite_float(v) for v in seq]
+            if any(v is None or (positive_only and v <= 0) for v in nums):
+                raise ValueError(
+                    f"set_view: {field_name} sequence must contain {len(keys)} finite numbers{suffix}"
+                )
+            return dict(zip(keys, nums))
+        if isinstance(value, dict):
+            if set(value.keys()) != set(keys):
+                raise ValueError(
+                    f"set_view: {field_name} dict must have finite numeric {', '.join(keys)}{suffix}"
+                )
+            nums = [cls._coerce_finite_float(value[k]) for k in keys]
+            if any(v is None or (positive_only and v <= 0) for v in nums):
+                raise ValueError(
+                    f"set_view: {field_name} dict must have finite numeric {', '.join(keys)}{suffix}"
+                )
+            return dict(zip(keys, nums))
+        shape_hint = ", ".join(keys)
+        raise TypeError(f"set_view: {field_name} must be None, [{shape_hint}], or {{{shape_hint}}}")
 
     @classmethod
     def _validate_view_payload(cls, raw):
@@ -3672,32 +3719,34 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         out = {}
 
         if "rotation" in raw or "rotation_matrix" in raw:
-            rot = raw.get("rotation", raw.get("rotation_matrix"))
-            if not isinstance(rot, (list, tuple)) or len(rot) != 3:
+            rot = cls._coerce_sequence(raw.get("rotation", raw.get("rotation_matrix")))
+            if rot is None or len(rot) != 3:
                 raise ValueError("set_view: rotation must be a 3x3 numeric matrix")
             mat = []
             for row in rot:
-                if not isinstance(row, (list, tuple)) or len(row) != 3:
+                row_seq = cls._coerce_sequence(row)
+                if row_seq is None or len(row_seq) != 3:
                     raise ValueError("set_view: rotation must be a 3x3 numeric matrix")
                 nums = []
-                for v in row:
-                    if not cls._is_finite_number(v):
+                for v in row_seq:
+                    num = cls._coerce_finite_float(v)
+                    if num is None:
                         raise ValueError("set_view: rotation entries must be finite numbers")
-                    nums.append(float(v))
+                    nums.append(num)
                 mat.append(nums)
             out["rotation"] = mat
 
         if "zoom" in raw:
-            z = raw["zoom"]
-            if not cls._is_finite_number(z) or z <= 0:
+            z = cls._coerce_finite_float(raw["zoom"])
+            if z is None or z <= 0:
                 raise ValueError("set_view: zoom must be a finite number > 0")
-            out["zoom"] = float(z)
+            out["zoom"] = z
 
         if "ortho" in raw:
-            o = raw["ortho"]
-            if not cls._is_finite_number(o) or o < 0.0 or o > 1.0:
+            o = cls._coerce_finite_float(raw["ortho"])
+            if o is None or o < 0.0 or o > 1.0:
                 raise ValueError("set_view: ortho must be a finite number between 0 and 1")
-            out["ortho"] = float(o)
+            out["ortho"] = o
         elif "perspective" in raw:
             p = raw["perspective"]
             if not isinstance(p, bool):
@@ -3705,53 +3754,29 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             out["ortho"] = 0.5 if p else 1.0
 
         if "focalLength" in raw or "focal_length" in raw:
-            fl = raw.get("focalLength", raw.get("focal_length"))
-            if not cls._is_finite_number(fl) or fl <= 0:
+            fl = cls._coerce_finite_float(raw.get("focalLength", raw.get("focal_length")))
+            if fl is None or fl <= 0:
                 raise ValueError("set_view: focalLength must be a finite number > 0")
-            out["focalLength"] = float(fl)
+            out["focalLength"] = fl
 
         if "center" in raw:
-            c = raw["center"]
-            if c is None:
-                out["center"] = None
-            elif isinstance(c, (list, tuple)):
-                if len(c) != 3 or not all(cls._is_finite_number(v) for v in c):
-                    raise ValueError("set_view: center sequence must contain 3 finite numbers")
-                out["center"] = {"x": float(c[0]), "y": float(c[1]), "z": float(c[2])}
-            elif isinstance(c, dict):
-                if set(c.keys()) != {"x", "y", "z"} or not all(
-                    cls._is_finite_number(c[k]) for k in ("x", "y", "z")
-                ):
-                    raise ValueError("set_view: center dict must have finite numeric x, y, z")
-                out["center"] = {"x": float(c["x"]), "y": float(c["y"]), "z": float(c["z"])}
-            else:
-                raise TypeError("set_view: center must be None, [x, y, z], or {x, y, z}")
+            out["center"] = cls._validate_vector_field(raw["center"], ("x", "y", "z"), "center")
 
         if "extent" in raw:
             ext = raw["extent"]
             if ext is None:
                 out["extent"] = None
-            elif cls._is_finite_number(ext) and ext > 0:
-                out["extent"] = float(ext)
             else:
-                raise ValueError("set_view: extent must be None or a finite number > 0")
+                ext_f = cls._coerce_finite_float(ext)
+                if ext_f is None or ext_f <= 0:
+                    raise ValueError("set_view: extent must be None or a finite number > 0")
+                out["extent"] = ext_f
 
         if "extentAspect" in raw or "extent_aspect" in raw:
             asp = raw.get("extentAspect", raw.get("extent_aspect"))
-            if asp is None:
-                out["extentAspect"] = None
-            elif isinstance(asp, (list, tuple)):
-                if len(asp) != 2 or not all(cls._is_finite_number(v) and v > 0 for v in asp):
-                    raise ValueError("set_view: extentAspect sequence must contain 2 finite numbers > 0")
-                out["extentAspect"] = {"x": float(asp[0]), "y": float(asp[1])}
-            elif isinstance(asp, dict):
-                if set(asp.keys()) != {"x", "y"} or not all(
-                    cls._is_finite_number(asp[k]) and asp[k] > 0 for k in ("x", "y")
-                ):
-                    raise ValueError("set_view: extentAspect dict must have finite numeric x, y > 0")
-                out["extentAspect"] = {"x": float(asp["x"]), "y": float(asp["y"])}
-            else:
-                raise TypeError("set_view: extentAspect must be None, [x, y], or {x, y}")
+            out["extentAspect"] = cls._validate_vector_field(
+                asp, ("x", "y"), "extentAspect", positive_only=True
+            )
 
         json.dumps(out, allow_nan=False)
         return out

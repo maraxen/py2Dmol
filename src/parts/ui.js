@@ -1267,24 +1267,30 @@ const applyShownObjects = (names) => {
 // whatever is on screen". The search is parts/orient.js's, the one the first
 // frame already runs unprompted - this is the caller asking for it again,
 // after a selection or after several objects went up.
-const applyOrientRequest = (request) => {
+const applyOrientRequest = (request, opts) => {
     // ...AND THE SAME ONE THE EMBED'S v.orient() CALLS, which is why Python
     // sends the selector and the options merged into one object: it is the
     // shape orientTo already took, so nothing here has to unpack it.
-    if (window.py2dmolOrient) window.py2dmolOrient.orientTo(renderer, request);
+    if (!window.py2dmolOrient) return;
+    const req = (opts && opts.silent) ? Object.assign({}, request || {}, { silent: true }) : request;
+    window.py2dmolOrient.orientTo(renderer, req);
 };
 renderer._applyOrientRequest = applyOrientRequest;
 
 // ONE CLICK, ONE NEIGHBOURHOOD - asked for from Python. Null clears it, which
 // is the whole of view.focus() with no arguments: the side chains, the slab
 // and the camera all go back to what focusOn found.
-const applyFocus = (sel) => {
+const applyFocus = (sel, opts) => {
     if (typeof renderer.focusOn !== 'function') return;
-    if (!sel) { renderer.clearFocus(); return; }
+    if (!sel) { renderer.clearFocus(true, opts); return; }
     const s = Object.assign({}, sel);
     const cutoff = s.cutoff;
     delete s.cutoff;
-    renderer.focusOn(s, cutoff > 0 ? {cutoff} : undefined);
+    const focusOpts = {};
+    if (cutoff > 0) focusOpts.cutoff = cutoff;
+    if (opts && opts.silent) focusOpts.silent = true;
+    if (opts && opts.animate !== undefined) focusOpts.animate = opts.animate;
+    renderer.focusOn(s, Object.keys(focusOpts).length ? focusOpts : undefined);
 };
 renderer._applyFocus = applyFocus;
 
@@ -1422,6 +1428,9 @@ if (!config.display?.box) {
 let lastIncrementalSeq = -1;
 
 // 7. Load initial data
+const prevSuppressInitialViewChange = renderer._suppressViewChange;
+renderer._suppressViewChange = true;
+try {
 if ((window.py2dmol_staticData && window.py2dmol_staticData[viewerId]) && (window.py2dmol_staticData[viewerId]).length > 0) {
     // === STATIC MODE (from show()) ===
     try {
@@ -1620,24 +1629,19 @@ if ((window.py2dmol_staticData && window.py2dmol_staticData[viewerId]) && (windo
             // after it rather than instead of it because the automatic pass is
             // skipped for an object that carries its own rotation, and a
             // caller who said orient() means it either way.
-            renderer._suppressViewChange = true;
-            try {
-                if (config.orient) applyOrientRequest(config.orient);
-                // ...AND THE SLAB, AFTER THE ORIENTATION. The depth is measured
-                // along the view, so fitting it before the camera has been turned
-                // measures it down the wrong axis. It rides in the config because
-                // it is the viewer's rather than any object's - see viewer.py's
-                // _display_viewer.
-                if (config.clip) applyClipSelector(config.clip);
-                // ...AND THE SIDE CHAINS BEFORE THE FOCUS, because focus takes a
-                // snapshot of what is out and puts it back on the way home.
-                if (config.sidechains) applySidechainRequests(config.sidechains);
-                // ...AND THE FOCUS LAST, because it moves the camera and cuts its
-                // own slab: anything after it would be undoing it.
-                if (config.focus) applyFocus(config.focus);
-            } finally {
-                renderer._suppressViewChange = false;
-            }
+            if (config.orient) applyOrientRequest(config.orient, { silent: true });
+            // ...AND THE SLAB, AFTER THE ORIENTATION. The depth is measured
+            // along the view, so fitting it before the camera has been turned
+            // measures it down the wrong axis. It rides in the config because
+            // it is the viewer's rather than any object's - see viewer.py's
+            // _display_viewer.
+            if (config.clip) applyClipSelector(config.clip);
+            // ...AND THE SIDE CHAINS BEFORE THE FOCUS, because focus takes a
+            // snapshot of what is out and puts it back on the way home.
+            if (config.sidechains) applySidechainRequests(config.sidechains);
+            // ...AND THE FOCUS LAST, because it moves the camera and cuts its
+            // own slab: anything after it would be undoing it.
+            if (config.focus) applyFocus(config.focus, { silent: true });
             // Update PAE container visibility after initial load
             // Use requestAnimationFrame to ensure PAE renderer is initialized
             requestAnimationFrame(() => {
@@ -1680,15 +1684,13 @@ if (renderer.scatterRenderer) {
 
 // After data load, trigger ortho slider to set correct initial focal length
 if (orthoSlider) {
-    renderer._suppressViewChange = true;
-    try {
-        orthoSlider.dispatchEvent(new Event('input'));
-    } finally {
-        renderer._suppressViewChange = false;
-    }
+    orthoSlider.dispatchEvent(new Event('input'));
 }
 if (config.view && typeof renderer.setView === 'function') {
     renderer.setView(config.view, { silent: true });
+}
+} finally {
+    renderer._suppressViewChange = prevSuppressInitialViewChange;
 }
 
 
@@ -1800,6 +1802,9 @@ const handleIncrementalStateUpdate = (newFramesByObject, changedMetadataByObject
         lastIncrementalSeq = seq;
     }
 
+    const prevSuppressViewChange = renderer._suppressViewChange;
+    renderer._suppressViewChange = true;
+    try {
     // Create objects if they don't exist yet
     const newlyCreatedObjects = new Set();
 
@@ -1927,7 +1932,7 @@ const handleIncrementalStateUpdate = (newFramesByObject, changedMetadataByObject
         applySidechainRequests(viewerBlock.sidechains);
     }
     if (viewerBlock && 'focus' in viewerBlock) {
-        applyFocus(viewerBlock.focus);
+        applyFocus(viewerBlock.focus, { silent: true });
     }
     // ...and which view is in which slot (parts/slots.js) - a standing choice,
     // so order does not matter to it: a map named before it exists takes its
@@ -1947,10 +1952,13 @@ const handleIncrementalStateUpdate = (newFramesByObject, changedMetadataByObject
         applyPluginBlock(viewerBlock.plugins);
     }
     if (viewerBlock && viewerBlock.orient) {
-        applyOrientRequest(viewerBlock.orient);
+        applyOrientRequest(viewerBlock.orient, { silent: true });
     }
     if (viewerBlock && viewerBlock.view) {
         renderer.setView(viewerBlock.view, { silent: true });
+    }
+    } finally {
+        renderer._suppressViewChange = prevSuppressViewChange;
     }
 };
 

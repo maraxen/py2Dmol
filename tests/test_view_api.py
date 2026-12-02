@@ -149,6 +149,22 @@ def test_python_set_view_accepts_dict_and_kwargs():
         (({"extentAspect": {"x": 1}},), {}, ValueError),
         (({"rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "rotation_matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]},), {}, ValueError),
         (({"extentAspect": [1, 1], "extent_aspect": [1, 1]},), {}, ValueError),
+        (({"zoom": 10**400},), {}, ValueError),
+        (({"ortho": 10**400},), {}, ValueError),
+        (({"focalLength": 10**400},), {}, ValueError),
+        (({"extent": 10**400},), {}, ValueError),
+        (({"center": [10**400, 0, 0]},), {}, ValueError),
+        (({"center": {"x": 10**400, "y": 0, "z": 0}},), {}, ValueError),
+        (({"extentAspect": [10**400, 1]},), {}, ValueError),
+        (({"rotation": [[10**400, 0, 0], [0, 1, 0], [0, 0, 1]]},), {}, ValueError),
+        (({"zoom": np.float32("nan")},), {}, ValueError),
+        (({"zoom": np.float32("inf")},), {}, ValueError),
+        (({"zoom": np.bool_(True)},), {}, ValueError),
+        (({"zoom": np.array([1.5])},), {}, ValueError),
+        (({"center": np.array([1.0, 2.0])},), {}, ValueError),
+        (({"center": np.array([True, False, True])},), {}, ValueError),
+        (({"rotation": np.eye(3, dtype=bool)},), {}, ValueError),
+        (({"extentAspect": np.array([1.0, 0.0])},), {}, ValueError),
     ],
 )
 def test_python_set_view_rejects_invalid_inputs_atomically(args, kwargs, exc):
@@ -158,6 +174,51 @@ def test_python_set_view_rejects_invalid_inputs_atomically(args, kwargs, exc):
     with pytest.raises(exc):
         v.set_view(*args, **kwargs)
     assert v._view_request == prior
+
+
+def test_python_set_view_accepts_numpy_and_array_like():
+    class ArrayLike:
+        def __init__(self, data):
+            self._data = data
+            self.ndim = 1 if isinstance(data, list) else 0
+
+        def tolist(self):
+            return self._data
+
+    v = py2Dmol.view(id="view_numpy")
+    v.set_view(
+        rotation=np.eye(3, dtype=np.float32),
+        zoom=np.float32(1.5),
+        ortho=np.float64(0.25),
+        focalLength=np.int64(180),
+        center=np.array([1.0, 2.0, 3.0], dtype=np.float32),
+        extent=np.array(24.0),
+        extentAspect=np.array([0.8, 1.0], dtype=np.float64),
+    )
+    assert v._view_request == {
+        "rotation": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        "zoom": 1.5,
+        "ortho": 0.25,
+        "focalLength": 180.0,
+        "center": {"x": 1.0, "y": 2.0, "z": 3.0},
+        "extent": 24.0,
+        "extentAspect": {"x": 0.8, "y": 1.0},
+    }
+    assert all(type(x) is float for row in v._view_request["rotation"] for x in row)
+
+    # Scalar numpy elements inside Python lists/dicts + duck-typed .tolist()
+    v.set_view(
+        rotation=ArrayLike([[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+        center=[np.int64(2), np.float32(3.5), 4],
+        extentAspect={"x": np.float32(0.5), "y": np.int64(1)},
+        zoom=ArrayLike(2),
+    )
+    assert v._view_request == {
+        "rotation": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        "center": {"x": 2.0, "y": 3.5, "z": 4.0},
+        "extentAspect": {"x": 0.5, "y": 1.0},
+        "zoom": 2.0,
+    }
 
 
 def test_python_set_view_static_config_and_clear():
@@ -503,6 +564,8 @@ function makeEnv(options = {}) {
         null, undefined, 'bad', 42, [], {}, { unknown: 1 },
         { rotation: [[1, 0, 0]] },
         { rotation: [[1, 0, 0], [0, 1, 0], [0, 0, NaN]] },
+        { rotation: [[1e7, 0, 0], [0, 1, 0], [0, 0, 1]] },
+        { rotation: [[1, 0, 0], [0, -1e300, 0], [0, 0, 1]] },
         { zoom: 0 }, { zoom: -2 }, { zoom: Infinity }, { zoom: '2' },
         { ortho: -0.1 }, { ortho: 1.2 }, { ortho: NaN },
         { perspective: 'true' },
@@ -516,6 +579,33 @@ function makeEnv(options = {}) {
     assert.deepStrictEqual(norm(r.getView()), beforeBad);
     assert.strictEqual(renderCalls, 2);
     assert.strictEqual(events.length, 1);
+
+    // Numeric extent without extentAspect clears stale extentAspect, while omitting extent keeps it
+    assert.strictEqual(r.setView({ extent: 12, extentAspect: { x: 0.6, y: 1.0 } }, { silent: true }), true);
+    assert.deepStrictEqual(norm(r.getView().extentAspect), { x: 0.6, y: 1.0 });
+    assert.strictEqual(r.setView({ zoom: 1.9 }, { silent: true }), true);
+    assert.deepStrictEqual(norm(r.getView().extentAspect), { x: 0.6, y: 1.0 });
+    assert.strictEqual(r.setView({ extent: 20 }, { silent: true }), true);
+    assert.strictEqual(r.getView().extent, 20);
+    assert.strictEqual(r.getView().extentAspect, null);
+    assert.strictEqual(r.setView(beforeBad, { silent: true }), true);
+
+    // getView guards non-finite center/rotation/zoom in viewerState
+    const savedVs = r.viewerState;
+    r.viewerState = {
+        rotation: [[1, 0, 0], [0, NaN, 0], [0, 0, 1]],
+        zoom: NaN,
+        ortho: 0.5,
+        focalLength: 100,
+        center: { x: 1, y: Infinity, z: 3 },
+        extent: 10,
+        extentAspect: { x: 1, y: 1 },
+    };
+    const sanitized = r.getView();
+    assert.deepStrictEqual(norm(sanitized.rotation), [[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
+    assert.strictEqual(sanitized.zoom, 1.0);
+    assert.strictEqual(sanitized.center, null);
+    r.viewerState = savedVs;
 
     // Interactive mouse drag rotation + pan + wheel zoom emit viewChange
     canvas.dispatchCanvas('mousedown', { target: canvas, button: 0, clientX: 100, clientY: 100, preventDefault() {} });
@@ -770,3 +860,338 @@ console.log('JS_VIEW_API_OK');
 """
     out = _run_node(script)
     assert out == "JS_VIEW_API_OK"
+
+
+def test_js_static_load_and_incremental_suppress_spurious_viewchange():
+    script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+function makeFullUiEnv() {
+    let nowMs = 0;
+    const winListeners = {};
+    const parentPosts = [];
+    const rafQueue = [];
+    let rafId = 0;
+
+    const parentWin = {
+        postMessage(msg, targetOrigin) {
+            parentPosts.push({ msg, targetOrigin });
+        }
+    };
+
+    const windowObj = {
+        parent: parentWin,
+        py2dmol_configs: {},
+        py2dmol_staticData: {},
+        py2dmol_viewers: {},
+        py2dmolMolParts: [],
+        py2dmol_customColors: {},
+        devicePixelRatio: 1,
+        addEventListener(type, fn) {
+            (winListeners[type] = winListeners[type] || []).push(fn);
+        },
+        removeEventListener(type, fn) {
+            if (!winListeners[type]) return;
+            winListeners[type] = winListeners[type].filter(f => f !== fn);
+        },
+        dispatchEvent(ev) {
+            const list = winListeners[ev.type] || [];
+            for (const fn of [...list]) fn(ev);
+        }
+    };
+    windowObj.window = windowObj;
+
+    const ctx = {
+        canvas: null,
+        clearRect() {},
+        fillRect() {},
+        beginPath() {},
+        closePath() {},
+        moveTo() {},
+        lineTo() {},
+        arc() {},
+        stroke() {},
+        fill() {},
+        save() {},
+        restore() {},
+        scale() {},
+        translate() {},
+        rotate() {},
+        setTransform() {},
+        drawImage() {},
+        fillText() {},
+        strokeText() {},
+        measureText: () => ({ width: 10 }),
+        createLinearGradient: () => ({ addColorStop() {} }),
+        createRadialGradient: () => ({ addColorStop() {} }),
+        getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+    };
+
+    let documentObj = null;
+    const makeEl = (tag, id) => {
+        const listeners = {};
+        const el = {
+            id: id || '',
+            tagName: String(tag || 'DIV').toUpperCase(),
+            get ownerDocument() { return documentObj; },
+            style: {},
+            children: [],
+            options: [],
+            value: '0.5',
+            textContent: '',
+            checked: false,
+            disabled: false,
+            hidden: false,
+            clientWidth: 320,
+            clientHeight: 320,
+            innerHTML: '',
+            classList: { toggle() {}, add() {}, remove() {} },
+            setAttribute() {},
+            getAttribute() { return null; },
+            closest() { return elements.rootContainer || null; },
+            appendChild(ch) {
+                this.children.push(ch);
+                if (ch && ch.tagName === 'OPTION') this.options.push(ch);
+                return ch;
+            },
+            querySelector(sel) {
+                if (sel && sel.startsWith('#')) {
+                    const key = sel.slice(1);
+                    return elements[key] || null;
+                }
+                return null;
+            },
+            querySelectorAll() { return []; },
+            addEventListener(type, fn) {
+                (listeners[type] = listeners[type] || []).push(fn);
+            },
+            removeEventListener(type, fn) {
+                if (!listeners[type]) return;
+                listeners[type] = listeners[type].filter(f => f !== fn);
+            },
+            dispatchEvent(ev) {
+                if (!ev.target) ev.target = el;
+                const list = listeners[ev.type] || [];
+                for (const fn of [...list]) fn(ev);
+            },
+            getContext: () => ctx,
+        };
+        return el;
+    };
+
+    const canvas = makeEl('canvas', 'canvas');
+    canvas.width = 320;
+    canvas.height = 320;
+    canvas.style = { width: '320px', height: '320px' };
+    canvas.isConnected = true;
+    canvas.getClientRects = () => [{ width: 320, height: 320 }];
+    ctx.canvas = canvas;
+
+    const elements = {
+        canvas,
+        colorSelect: makeEl('select', 'colorSelect'),
+        colorblindCheckbox: makeEl('input', 'colorblindCheckbox'),
+        rotationCheckbox: makeEl('input', 'rotationCheckbox'),
+        playButton: makeEl('button', 'playButton'),
+        overlayButton: makeEl('button', 'overlayButton'),
+        recordButton: makeEl('button', 'recordButton'),
+        saveImageButton: makeEl('button', 'saveImageButton'),
+        speedButton: makeEl('button', 'speedButton'),
+        lineWidthSlider: makeEl('input', 'lineWidthSlider'),
+        outlineWidthSlider: makeEl('input', 'outlineWidthSlider'),
+        outlineModeButton: makeEl('button', 'outlineModeButton'),
+        orthoSlider: makeEl('input', 'orthoSlider'),
+        shadowSlider: makeEl('input', 'shadowSlider'),
+        objectSelect: makeEl('select', 'objectSelect'),
+        frameSlider: makeEl('input', 'frameSlider'),
+        frameCounter: makeEl('span', 'frameCounter'),
+        controlsContainer: makeEl('div', 'controlsContainer'),
+        canvasContainer: makeEl('div', 'canvasContainer'),
+        rightPanelContainer: makeEl('div', 'rightPanelContainer'),
+    };
+
+    documentObj = {
+        head: makeEl('head', 'head'),
+        body: makeEl('body', 'body'),
+        createElement: (t) => makeEl(t, ''),
+        createDocumentFragment: () => makeEl('fragment', ''),
+        getElementById: (id) => elements[id] || null,
+        querySelector: (sel) => (sel && sel.startsWith('#') ? elements[sel.slice(1)] || null : null),
+        querySelectorAll: () => [],
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {},
+    };
+
+    const sb = {
+        window: windowObj,
+        self: windowObj,
+        document: documentObj,
+        console,
+        performance: { now: () => nowMs },
+        navigator: {},
+        MutationObserver: function () { return { observe() {}, disconnect() {} }; },
+        Event: function (type) { this.type = type; },
+        CustomEvent: function (type, init) { this.type = type; this.detail = init && init.detail; },
+        requestAnimationFrame(cb) { rafQueue.push(cb); return ++rafId; },
+        cancelAnimationFrame() {},
+        setTimeout: () => 1,
+        clearTimeout() {},
+    };
+    sb.globalThis = sb;
+    vm.createContext(sb);
+
+    const drainRaf = (maxSteps = 40, stepMs = 150) => {
+        for (let i = 0; i < maxSteps && rafQueue.length > 0; i++) {
+            nowMs += stepMs;
+            const batch = rafQueue.splice(0);
+            for (const cb of batch) cb(nowMs);
+        }
+    };
+
+    return { sb, windowObj, parentPosts, elements, makeEl, drainRaf };
+}
+
+const sampleFrames = [
+    {
+        coords: [[0, 0, 0], [3.8, 0, 0], [7.6, 1.0, 0]],
+        chains: ['A', 'A', 'A'],
+        residue_numbers: [1, 2, 3],
+        position_types: ['P', 'P', 'P'],
+        position_names: ['ALA', 'GLY', 'SER'],
+        plddts: [90, 90, 90],
+    }
+];
+
+function runStartupScenario(mode, cfgExtras) {
+    const env = makeFullUiEnv();
+    const { sb, windowObj, parentPosts, elements, makeEl, drainRaf } = env;
+    if (mode === 'notebook-bundle') {
+        vm.runInContext(
+            fs.readFileSync('py2Dmol/resources/bundles/py2Dmol.notebook.min.js', 'utf8'),
+            sb,
+            { filename: 'py2Dmol.notebook.min.js' }
+        );
+    } else {
+        for (const rel of [
+            'src/io/math.js',
+            'src/io/sidechains.js',
+            'src/io/bonds.js',
+            'src/io/parse.js',
+            'src/core/svg.js',
+            'src/core/objstate.js',
+            'src/parts/viewport.js',
+            'src/parts/shadow.js',
+            'src/parts/clip.js',
+            'src/parts/focus.js',
+            'src/parts/sidechains.js',
+            'src/parts/capture.js',
+            'src/parts/savepanel.js',
+            'src/parts/multi.js',
+            'src/parts/panel.js',
+            'src/parts/selectpanel.js',
+            'src/parts/orient.js',
+            'src/parts/slots.js',
+            'src/parts/ui.js',
+            'src/parts/plugins.js',
+            'src/core/mol.js',
+        ]) {
+            vm.runInContext(fs.readFileSync(rel, 'utf8'), sb, { filename: rel });
+        }
+    }
+
+    const vid = 'v_startup';
+    windowObj.py2dmol_configs[vid] = Object.assign({
+        viewer_id: vid,
+        display: { size: [320, 320], controls: true, box: true },
+        rendering: { ortho: 0.5, gpu: false },
+    }, cfgExtras);
+    windowObj.py2dmol_staticData[vid] = [
+        {
+            name: 'obj1',
+            chains: ['A', 'A', 'A'],
+            position_types: ['P', 'P', 'P'],
+            frames: JSON.parse(JSON.stringify(sampleFrames)),
+        }
+    ];
+
+    const container = makeEl('div', vid);
+    env.elements.rootContainer = container;
+    container.querySelector = (sel) => (sel && sel.startsWith('#') ? elements[sel.slice(1)] || null : null);
+    sb.initializePy2DmolViewer(container, vid);
+    drainRaf();
+    assert.strictEqual(parentPosts.length, 0,
+        `${mode} startup emitted ${parentPosts.length} unexpected viewChange posts: ${JSON.stringify(parentPosts)}`);
+    return env;
+}
+
+// 1. Source modules: config.view + config.orient + config.focus all together -> 0 emissions after rAF drain
+runStartupScenario('source', {
+    orient: { chain: 'A' },
+    focus: { chain: 'A', residues: [1] },
+    view: { rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], zoom: 2.0 },
+});
+
+// 2. Source modules: config.focus alone (animated rAF completion) -> 0 emissions after rAF drain
+{
+    const env = runStartupScenario('source', {
+        focus: { chain: 'A', residues: [1] },
+    });
+    const { windowObj, parentPosts, elements, drainRaf } = env;
+    const api = windowObj.py2dmol_viewers['v_startup'];
+    const r = api.renderer;
+
+    // Incremental update / saved viewerBlock replay with focus, orient, view, and focus: null -> 0 emissions
+    api.handleIncrementalStateUpdate(
+        { obj2: JSON.parse(JSON.stringify(sampleFrames)) },
+        {},
+        1,
+        {
+            focus: { chain: 'A', residues: [2] },
+            orient: { chain: 'A' },
+            view: { zoom: 1.75 },
+        }
+    );
+    drainRaf();
+    assert.strictEqual(parentPosts.length, 0, 'incremental viewerBlock replay must emit 0 viewChange posts');
+
+    api.handleIncrementalStateUpdate({}, {}, 2, { focus: null });
+    drainRaf();
+    assert.strictEqual(parentPosts.length, 0, 'incremental focus: null must emit 0 viewChange posts');
+
+    // Interactive actions STILL emit viewChange
+    const events = [];
+    r.onViewChange((snap, info) => events.push(info.source));
+
+    elements.orthoSlider.value = '0.25';
+    elements.orthoSlider.dispatchEvent({ type: 'input', target: elements.orthoSlider });
+    assert.strictEqual(events[events.length - 1], 'ortho');
+    assert.strictEqual(parentPosts.length, 1);
+
+    r.focusOn({ chain: 'A', residues: [1] });
+    drainRaf();
+    assert.strictEqual(events[events.length - 1], 'focus');
+    assert.strictEqual(parentPosts.length, 2);
+
+    windowObj.py2dmolOrient.orientToBestView(r, { animate: true });
+    drainRaf();
+    assert.strictEqual(events[events.length - 1], 'orient');
+    assert.strictEqual(parentPosts.length, 3);
+}
+
+// 3. Built py2Dmol.notebook.min.js bundle: config.view + config.orient + config.focus -> 0 emissions after rAF drain
+runStartupScenario('notebook-bundle', {
+    orient: { chain: 'A' },
+    focus: { chain: 'A', residues: [1] },
+    view: { rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], zoom: 2.0 },
+});
+runStartupScenario('notebook-bundle', {
+    focus: { chain: 'A', residues: [1] },
+});
+
+console.log('JS_STARTUP_SILENT_OK');
+"""
+    out = _run_node(script)
+    assert out == "JS_STARTUP_SILENT_OK"
