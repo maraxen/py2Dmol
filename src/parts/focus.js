@@ -652,6 +652,9 @@
             if (!animate || !from.center || !(from.extent > 0)
                 || typeof requestAnimationFrame !== 'function') {
                 apply(target.center, target.extent, target.extentAspect);
+                if (typeof this._emitViewChange === 'function' && !this._suppressViewChange) {
+                    this._emitViewChange('focus');
+                }
                 return;
             }
             const DURATION_MS = 320;
@@ -695,7 +698,12 @@
                     lerpAspect(from.extentAspect, target.extentAspect, e));
                 this.render('focusMove');
                 if (t < 1) requestAnimationFrame(step);
-                else if (this._focusAnim === anim) this._focusAnim = null;
+                else if (this._focusAnim === anim) {
+                    this._focusAnim = null;
+                    if (typeof this._emitViewChange === 'function' && !this._suppressViewChange) {
+                        this._emitViewChange('focus');
+                    }
+                }
             };
             requestAnimationFrame(step);
         },

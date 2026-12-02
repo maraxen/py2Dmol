@@ -1614,7 +1614,7 @@ if ((window.py2dmol_staticData && window.py2dmol_staticData[viewerId]) && (windo
             if (window.py2dmolOrient && !renderer.objectsData[
                     renderer.currentObjectName]?.rotation_matrix) {
                 window.py2dmolOrient.orientToBestView(
-                    renderer, {animate: false, keepSpin: true});
+                    renderer, {animate: false, keepSpin: true, silent: true});
             }
             // AN ASKED-FOR ORIENTATION REPLACES THE AUTOMATIC ONE. It runs
             // after it rather than instead of it because the automatic pass is
@@ -1675,7 +1675,15 @@ if (renderer.scatterRenderer) {
 
 // After data load, trigger ortho slider to set correct initial focal length
 if (orthoSlider) {
-    orthoSlider.dispatchEvent(new Event('input'));
+    renderer._suppressViewChange = true;
+    try {
+        orthoSlider.dispatchEvent(new Event('input'));
+    } finally {
+        renderer._suppressViewChange = false;
+    }
+}
+if (config.view && typeof renderer.setView === 'function') {
+    renderer.setView(config.view, { silent: true });
 }
 
 
@@ -1935,6 +1943,9 @@ const handleIncrementalStateUpdate = (newFramesByObject, changedMetadataByObject
     }
     if (viewerBlock && viewerBlock.orient) {
         applyOrientRequest(viewerBlock.orient);
+    }
+    if (viewerBlock && viewerBlock.view) {
+        renderer.setView(viewerBlock.view, { silent: true });
     }
 };
 
